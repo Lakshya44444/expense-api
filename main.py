@@ -1,28 +1,32 @@
-import sqlite3
+import os
+
+import psycopg2
+import psycopg2.extras
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 app = FastAPI()
-DB_FILE = "expenses.db"
 
-# //new file
+DATABASE_URL = os.environ["DATABASE_URL"]
+
+
 def get_conn():
-    conn = sqlite3.connect(DB_FILE)
-    conn.row_factory = sqlite3.Row   # rows ko dict jaisa banata hai
-    return conn
+    return psycopg2.connect(DATABASE_URL)
 
 
 def init_db():
     conn = get_conn()
-    conn.execute("""
+    cur = conn.cursor()
+    cur.execute("""
         CREATE TABLE IF NOT EXISTS expenses (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id SERIAL PRIMARY KEY,
             name TEXT NOT NULL,
             amount REAL NOT NULL,
             category TEXT DEFAULT 'general'
         )
     """)
     conn.commit()
+    cur.close()
     conn.close()
 
 
@@ -38,20 +42,25 @@ class ExpenseIn(BaseModel):
 @app.get("/expenses")
 def get_expenses():
     conn = get_conn()
-    rows = conn.execute("SELECT * FROM expenses").fetchall()
+    cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    cur.execute("SELECT * FROM expenses ORDER BY id")
+    rows = cur.fetchall()
+    cur.close()
     conn.close()
-    return [dict(r) for r in rows]
+    return rows
 
 
 @app.post("/expenses", status_code=201)
 def add_expense(expense: ExpenseIn):
     conn = get_conn()
-    cur = conn.execute(
-        "INSERT INTO expenses (name, amount, category) VALUES (?, ?, ?)",
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO expenses (name, amount, category) VALUES (%s, %s, %s) RETURNING id",
         (expense.name, expense.amount, expense.category),
     )
+    new_id = cur.fetchone()[0]
     conn.commit()
-    new_id = cur.lastrowid
+    cur.close()
     conn.close()
     return {"id": new_id, **expense.model_dump()}
 
@@ -59,23 +68,29 @@ def add_expense(expense: ExpenseIn):
 @app.get("/expenses/{expense_id}")
 def get_expense(expense_id: int):
     conn = get_conn()
-    row = conn.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)).fetchone()
+    cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    cur.execute("SELECT * FROM expenses WHERE id = %s", (expense_id,))
+    row = cur.fetchone()
+    cur.close()
     conn.close()
     if row is None:
         raise HTTPException(status_code=404, detail="Expense not found")
-    return dict(row)
+    return row
 
 
 @app.put("/expenses/{expense_id}")
 def update_expense(expense_id: int, expense: ExpenseIn):
     conn = get_conn()
-    cur = conn.execute(
-        "UPDATE expenses SET name = ?, amount = ?, category = ? WHERE id = ?",
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE expenses SET name = %s, amount = %s, category = %s WHERE id = %s",
         (expense.name, expense.amount, expense.category, expense_id),
     )
+    updated = cur.rowcount
     conn.commit()
+    cur.close()
     conn.close()
-    if cur.rowcount == 0:
+    if updated == 0:
         raise HTTPException(status_code=404, detail="Expense not found")
     return {"id": expense_id, **expense.model_dump()}
 
@@ -83,8 +98,11 @@ def update_expense(expense_id: int, expense: ExpenseIn):
 @app.delete("/expenses/{expense_id}", status_code=204)
 def delete_expense(expense_id: int):
     conn = get_conn()
-    cur = conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
+    cur = conn.cursor()
+    cur.execute("DELETE FROM expenses WHERE id = %s", (expense_id,))
+    deleted = cur.rowcount
     conn.commit()
+    cur.close()
     conn.close()
-    if cur.rowcount == 0:
+    if deleted == 0:
         raise HTTPException(status_code=404, detail="Expense not found")
