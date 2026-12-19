@@ -5,6 +5,11 @@ import psycopg2.extras
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
 app = FastAPI()
 
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -63,6 +68,19 @@ def add_expense(expense: ExpenseIn):
     cur.close()
     conn.close()
     return {"id": new_id, **expense.model_dump()}
+
+
+@app.get("/expenses/summary")
+def get_expenses_summary():
+    conn = get_conn()
+    cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+    cur.execute(
+        "SELECT category, SUM(amount) AS total FROM expenses GROUP BY category ORDER BY category"
+    )
+    rows = cur.fetchall()
+    cur.close()
+    conn.close()
+    return rows
 
 
 @app.get("/expenses/{expense_id}")
